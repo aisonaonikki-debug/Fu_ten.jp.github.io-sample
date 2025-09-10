@@ -1,0 +1,459 @@
+# Fu_ten.jp.github.io-sample
+
+import os
+import sys
+# DON'T CHANGE THIS !!!
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+from flask import Flask, send_from_directory
+from flask_cors import CORS
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__, static_folder=os.path.join(os.path.dirname(__file__), 'static'))
+app.config['SECRET_KEY'] = 'fu_ten_jp_secret_key_2025'
+
+# CORS設定を追加
+CORS(app, supports_credentials=True)
+
+# データベース設定
+app.config['SQLALCHEMY_DATABASE_URI'] = f"sqlite:///{os.path.join(os.path.dirname(__file__), 'database', 'app.db')}"
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# SQLAlchemyインスタンスを作成
+db = SQLAlchemy()
+db.init_app(app)
+
+# モデルクラスを定義
+class User(db.Model):
+    __tablename__ = 'users'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(80), unique=True, nullable=False)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    is_admin = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
+    updated_at = db.Column(db.DateTime, default=db.func.current_timestamp(), onupdate=db.func.current_timestamp())
+    
+    def set_password(self, password):
+        from werkzeug.security import generate_password_hash
+        self.password_hash = generate_password_hash(password)
+    
+    def check_password(self, password):
+        from werkzeug.security import check_password_hash
+        return check_password_hash(self.password_hash, password)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'username': self.username,
+            'email': self.email,
+            'is_admin': self.is_admin,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+class LiveEvent(db.Model):
+    __tablename__ = 'live_events'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(200), nullable=False)
+    date = db.Column(db.Date, nullable=False)
+    time = db.Column(db.Time, nullable=False)
+    venue = db.Column(db.String(200), nullable=False)
+    ticket_price = db.Column(db.String(50), nullable=True)
+    ticket_url = db.Column(db.String(500), nullable=True)
+    status = db.Column(db.String(20), default='pending')
+    description = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
+    updated_at = db.Column(db.DateTime, default=db.func.current_timestamp(), onupdate=db.func.current_timestamp())
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'title': self.title,
+            'date': self.date.isoformat() if self.date else None,
+            'time': self.time.strftime('%H:%M') if self.time else None,
+            'venue': self.venue,
+            'ticket_price': self.ticket_price,
+            'ticket_url': self.ticket_url,
+            'status': self.status,
+            'description': self.description,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+class SocialPost(db.Model):
+    __tablename__ = 'social_posts'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    platform = db.Column(db.String(50), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    scheduled_date = db.Column(db.DateTime, nullable=True)
+    status = db.Column(db.String(20), default='draft')
+    post_id = db.Column(db.String(100), nullable=True)
+    image_url = db.Column(db.String(500), nullable=True)
+    hashtags = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
+    updated_at = db.Column(db.DateTime, default=db.func.current_timestamp(), onupdate=db.func.current_timestamp())
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'platform': self.platform,
+            'content': self.content,
+            'scheduled_date': self.scheduled_date.isoformat() if self.scheduled_date else None,
+            'status': self.status,
+            'post_id': self.post_id,
+            'image_url': self.image_url,
+            'hashtags': self.hashtags,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+# ルートをインポート
+from src.routes.user import user_bp
+
+# 認証API
+from flask import Blueprint, request, jsonify, session
+from functools import wraps
+
+auth_bp = Blueprint('auth', __name__)
+
+def login_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'user_id' not in session:
+            return jsonify({'error': 'Authentication required'}), 401
+        return f(*args, **kwargs)
+    return decorated_function
+
+def admin_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'user_id' not in session:
+            return jsonify({'error': 'Authentication required'}), 401
+        
+        user = User.query.get(session['user_id'])
+        if not user or not user.is_admin:
+            return jsonify({'error': 'Admin privileges required'}), 403
+        return f(*args, **kwargs)
+    return decorated_function
+
+@auth_bp.route('/login', methods=['POST'])
+def login():
+    try:
+        data = request.get_json()
+        username = data.get('username')
+        password = data.get('password')
+        
+        if not username or not password:
+            return jsonify({'error': 'Username and password are required'}), 400
+        
+        user = User.query.filter_by(username=username).first()
+        
+        if user and user.check_password(password):
+            session['user_id'] = user.id
+            session['username'] = user.username
+            session['is_admin'] = user.is_admin
+            return jsonify({
+                'message': 'Login successful',
+                'user': user.to_dict()
+            }), 200
+        else:
+            return jsonify({'error': 'Invalid username or password'}), 401
+            
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    session.clear()
+    return jsonify({'message': 'Logout successful'}), 200
+
+@auth_bp.route('/check', methods=['GET'])
+def check_auth():
+    if 'user_id' in session:
+        user = User.query.get(session['user_id'])
+        if user:
+            return jsonify({
+                'authenticated': True,
+                'user': user.to_dict()
+            }), 200
+    
+    return jsonify({'authenticated': False}), 200
+
+# ライブイベントAPI
+from datetime import datetime, date, time
+
+live_events_bp = Blueprint('live_events', __name__)
+
+@live_events_bp.route('/live-events', methods=['GET'])
+def get_live_events():
+    try:
+        events = LiveEvent.query.order_by(LiveEvent.date.asc()).all()
+        return jsonify([event.to_dict() for event in events]), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@live_events_bp.route('/live-events/<int:event_id>', methods=['GET'])
+def get_live_event(event_id):
+    try:
+        event = LiveEvent.query.get_or_404(event_id)
+        return jsonify(event.to_dict()), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@live_events_bp.route('/live-events', methods=['POST'])
+@admin_required
+def create_live_event():
+    try:
+        data = request.get_json()
+        event_date = datetime.strptime(data['date'], '%Y-%m-%d').date()
+        event_time = datetime.strptime(data['time'], '%H:%M').time()
+        
+        new_event = LiveEvent(
+            title=data['title'],
+            date=event_date,
+            time=event_time,
+            venue=data['venue'],
+            ticket_price=data.get('ticket_price'),
+            ticket_url=data.get('ticket_url'),
+            status=data.get('status', 'pending'),
+            description=data.get('description')
+        )
+        
+        db.session.add(new_event)
+        db.session.commit()
+        return jsonify(new_event.to_dict()), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+@live_events_bp.route('/live-events/<int:event_id>', methods=['PUT'])
+@admin_required
+def update_live_event(event_id):
+    try:
+        event = LiveEvent.query.get_or_404(event_id)
+        data = request.get_json()
+        
+        if 'title' in data:
+            event.title = data['title']
+        if 'date' in data:
+            event.date = datetime.strptime(data['date'], '%Y-%m-%d').date()
+        if 'time' in data:
+            event.time = datetime.strptime(data['time'], '%H:%M').time()
+        if 'venue' in data:
+            event.venue = data['venue']
+        if 'ticket_price' in data:
+            event.ticket_price = data['ticket_price']
+        if 'ticket_url' in data:
+            event.ticket_url = data['ticket_url']
+        if 'status' in data:
+            event.status = data['status']
+        if 'description' in data:
+            event.description = data['description']
+        
+        db.session.commit()
+        return jsonify(event.to_dict()), 200
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+@live_events_bp.route('/live-events/<int:event_id>', methods=['DELETE'])
+@admin_required
+def delete_live_event(event_id):
+    try:
+        event = LiveEvent.query.get_or_404(event_id)
+        db.session.delete(event)
+        db.session.commit()
+        return jsonify({'message': 'Event deleted successfully'}), 200
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+# SNS投稿API
+social_posts_bp = Blueprint('social_posts', __name__)
+
+@social_posts_bp.route('/social-posts', methods=['GET'])
+def get_social_posts():
+    try:
+        posts = SocialPost.query.order_by(SocialPost.created_at.desc()).all()
+        return jsonify([post.to_dict() for post in posts]), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@social_posts_bp.route('/social-posts', methods=['POST'])
+@admin_required
+def create_social_post():
+    try:
+        data = request.get_json()
+        scheduled_date = None
+        if data.get('scheduled_date'):
+            scheduled_date = datetime.fromisoformat(data['scheduled_date'].replace('Z', '+00:00'))
+        
+        new_post = SocialPost(
+            platform=data['platform'],
+            content=data['content'],
+            scheduled_date=scheduled_date,
+            status=data.get('status', 'draft'),
+            image_url=data.get('image_url'),
+            hashtags=data.get('hashtags')
+        )
+        
+        db.session.add(new_post)
+        db.session.commit()
+        return jsonify(new_post.to_dict()), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+@social_posts_bp.route('/social-posts/<int:post_id>', methods=['PUT'])
+@admin_required
+def update_social_post(post_id):
+    try:
+        post = SocialPost.query.get_or_404(post_id)
+        data = request.get_json()
+        
+        if 'platform' in data:
+            post.platform = data['platform']
+        if 'content' in data:
+            post.content = data['content']
+        if 'scheduled_date' in data:
+            if data['scheduled_date']:
+                post.scheduled_date = datetime.fromisoformat(data['scheduled_date'].replace('Z', '+00:00'))
+            else:
+                post.scheduled_date = None
+        if 'status' in data:
+            post.status = data['status']
+        if 'image_url' in data:
+            post.image_url = data['image_url']
+        if 'hashtags' in data:
+            post.hashtags = data['hashtags']
+        
+        db.session.commit()
+        return jsonify(post.to_dict()), 200
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+@social_posts_bp.route('/social-posts/<int:post_id>', methods=['DELETE'])
+@admin_required
+def delete_social_post(post_id):
+    try:
+        post = SocialPost.query.get_or_404(post_id)
+        db.session.delete(post)
+        db.session.commit()
+        return jsonify({'message': 'Post deleted successfully'}), 200
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 400
+
+# ブループリントの登録
+app.register_blueprint(user_bp, url_prefix='/api')
+app.register_blueprint(auth_bp, url_prefix='/api/auth')
+app.register_blueprint(live_events_bp, url_prefix='/api')
+app.register_blueprint(social_posts_bp, url_prefix='/api')
+
+# 公開用APIルートを追加
+from src.routes.public import public_bp
+from src.routes.public_redirect import public_redirect_bp
+app.register_blueprint(public_bp)
+app.register_blueprint(public_redirect_bp)
+
+with app.app_context():
+    db.create_all()
+    
+    # 管理者ユーザーの作成（初回のみ）
+    if User.query.count() == 0:
+        admin_user = User(
+            username='admin',
+            email='admin@fu-ten.jp',
+            is_admin=True
+        )
+        admin_user.set_password('fu_ten_admin_2025')
+        db.session.add(admin_user)
+    
+    # Fu_Ten_jpのライブイベントデータ（初回のみ）
+    if LiveEvent.query.count() == 0:
+        sample_events = [
+            LiveEvent(
+                title='瘋癲【Fu-ten】ライブ',
+                date=date(2025, 10, 1),
+                time=time(19, 0),
+                venue='未定',
+                ticket_price='未定',
+                ticket_url='https://tiget.net/events/426629?s=09',
+                status='confirmed',
+                description='瘋癲【Fu-ten】のライブイベント'
+            ),
+            LiveEvent(
+                title='福岡INSA公演',
+                date=date(2025, 8, 25),
+                time=time(18, 0),
+                venue='福岡INSA',
+                ticket_price='前売A ¥5,000 / 当日¥0',
+                status='completed',
+                description='ミスイ無料お試しワンマン「体験入弱」2025'
+            ),
+            LiveEvent(
+                title='福岡Graf公演',
+                date=date(2025, 7, 15),
+                time=time(19, 0),
+                venue='福岡Graf',
+                ticket_price='未定',
+                status='completed',
+                description='福岡Graf公演'
+            )
+        ]
+        
+        for event in sample_events:
+            db.session.add(event)
+    
+    # Fu_Ten_jpのSNS投稿データ（初回のみ）
+    if SocialPost.query.count() == 0:
+        sample_posts = [
+            SocialPost(
+                platform='X',
+                content='【ライブ情報】2025年8月25日(月) 福岡INSA ミスイ無料お試しワンマン「体験入弱」2025',
+                scheduled_date=datetime(2025, 8, 1, 12, 0),
+                status='posted'
+            ),
+            SocialPost(
+                platform='X',
+                content='2025.06.28 福岡insa公演ありがとうございました。お次は07.15.福岡Grafにてお待ちしております。',
+                scheduled_date=datetime(2025, 6, 28, 20, 0),
+                status='posted'
+            ),
+            SocialPost(
+                platform='Instagram',
+                content='瘋癲【Fu-ten】の最新情報をお届けします。',
+                scheduled_date=datetime(2025, 9, 15, 15, 0),
+                status='draft'
+            )
+        ]
+        
+        for post in sample_posts:
+            db.session.add(post)
+    
+    db.session.commit()
+
+@app.route('/', defaults={'path': ''})
+@app.route('/<path:path>')
+def serve(path):
+    static_folder_path = app.static_folder
+    if static_folder_path is None:
+            return "Static folder not configured", 404
+
+    if path != "" and os.path.exists(os.path.join(static_folder_path, path)):
+        return send_from_directory(static_folder_path, path)
+    else:
+        index_path = os.path.join(static_folder_path, 'index.html')
+        if os.path.exists(index_path):
+            return send_from_directory(static_folder_path, 'index.html')
+        else:
+            return "index.html not found", 404
+
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)
